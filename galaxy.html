@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Galaxy — Spinning Galaxies Collide</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  canvas{display:block;width:100vw;height:100vh}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+"use strict";
+/* =====================================================================
+ * Galaxy —— xscreensaver hacks/galaxy.c 的浏览器移植
+ * 原始算法: Uli Siegmund (Amiga/EGS, Cluster) → Harald Backert
+ *           → Hubert Feyrer (X11/xlockmore) → jwz (xscreensaver)
+ * 本文件严格按 galaxy.c 的常数与公式逐行翻译, 仅渲染层换成 Canvas2D。
+ * ===================================================================== */
+
+const cv  = document.getElementById("c");
+const ctx = cv.getContext("2d");
+
+/* ---- galaxy.c 的常数 (原样保留) ------------------------------------ */
+const MINGALAXIES   = 2;
+const MAX_STARS     = 3000;
+const DELTAT        = 50 * 0.0001;          // 0.005, 由 MAX_IDELTAT*0.0001
+const QCONS         = 0.001;
+const EPSILON       = 0.00000001;
+const sqrt_EPSILON  = 0.0001;
+const GALAXYRANGESIZE = 0.1;
+const GALAXYMINSIZE   = 0.15;
+const HITITERATIONS   = 250;                // 原 cycles 默认 250
+const eps = 1 / (EPSILON * sqrt_EPSILON * DELTAT * DELTAT * QCONS);
+
+let W, H, scale, midx, midy, dpr = 1;
+let started = false;   // #4: 首次 resize 仅设尺寸(下方统一 startover), 避免 TDZ
+const STAR = 1.6;                            // 星点尺寸(设备像素), 原版为 1px
+function resize() {
+  dpr = window.devicePixelRatio || 1;        // #3: 高分屏适配
+  W = innerWidth; H = innerHeight;           // 逻辑尺寸(CSS 像素)
+  cv.width  = Math.round(W * dpr);           // 物理尺寸(设备像素)
+  cv.height = Math.round(H * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);    // 之后全部用 CSS 像素绘制
+  scale = (W + H) / 8.0;                     // 原 init_galaxy
+  midx = W / 2; midy = H / 2;
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+  if (started) startover(); // #4: 同原 reshape_galaxy → init_galaxy, 尺寸变化即重建宇宙
+}
+addEventListener("resize", resize); resize();
+
+const rnd = Math.random;
+
+let galaxies = [], ngalaxies = 0, step = 0, rot_x = 0, rot_y = 0;
+
+/* ---- startover(): 生成宇宙 ----------------------------------------- */
+function startover() {
+  step = 0; rot_x = 0; rot_y = 0;
+  // 原 count=-5 → NRAND(4)+2 → 2~5 个星系
+  ngalaxies = MINGALAXIES + Math.floor(rnd() * 4);
+  galaxies = [];
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, W, H);
+
+  for (let i = 0; i < ngalaxies; i++) {
+    const g = {};
+
+    /* 颜色基色: 原代码 NRAND(COLORBASE-2), >1 再 +2, 跳过绿色区间 */
+    g.galcol = Math.floor(rnd() * 14);
+    if (g.galcol > 1) g.galcol += 2;
+    // 64 色均匀色轮, COLORSTEP=4 → hue = galcol*4/64 圈
+    const hue = g.galcol * 4 / 64 * 360;
+    g.color = `hsl(${hue},100%,62%)`;
+
+    g.nstars = Math.floor(rnd() * MAX_STARS / 2) + MAX_STARS / 2;
+    const st = g.stars = new Float64Array(g.nstars * 6); // x,y,z,vx,vy,vz
+
+    /* 随机取向的星系盘旋转矩阵 (原 w1/w2 公式) */
+    const w1 = 2*Math.PI*rnd(), w2 = 2*Math.PI*rnd();
+    const s1 = Math.sin(w1), s2 = Math.sin(w2);
+    const c1 = Math.cos(w1), c2 = Math.cos(w2);
+    const m = [
+      [c2, -s1*s2,  c1*s2],
+      [0,   c1,      s1  ],
+      [-s2, -s1*c2,  c1*c2]
+    ];
+
+    g.vel = [rnd()*2-1, rnd()*2-1, rnd()*2-1];
+    /* 初始位置: 使星系在 HITITERATIONS 步后聚拢到中心附近 → 注定相撞 */
+    g.pos = [
+      -g.vel[0]*DELTAT*HITITERATIONS + rnd() - 0.5,
+      -g.vel[1]*DELTAT*HITITERATIONS + rnd() - 0.5,
+      -g.vel[2]*DELTAT*HITITERATIONS + rnd() - 0.5
+    ];
+    g.mass = Math.floor(rnd() * 1000) + 1;
+
+    const size = GALAXYRANGESIZE * rnd() + GALAXYMINSIZE;
+
+    for (let j = 0; j < g.nstars; j++) {
+      const w  = 2*Math.PI*rnd(), sw = Math.sin(w), cw = Math.cos(w);
+      const d  = rnd() * size;
+      /* 盘厚: 指数衰减 → 中心厚、边缘薄, 随机翻面 */
+      let h = rnd() * Math.exp(-2.0 * (d / size)) / 5.0 * size;
+      if (rnd() < 0.5) h = -h;
+
+      const px = m[0][0]*d*cw + m[1][0]*d*sw + m[2][0]*h + g.pos[0];
+      const py = m[0][1]*d*cw + m[1][1]*d*sw + m[2][1]*h + g.pos[1];
+      const pz = m[0][2]*d*cw + m[1][2]*d*sw + m[2][2]*h + g.pos[2];
+
+      /* 圆周轨道速度 v = sqrt(G*M/r), 切向 + 星系整体速度 */
+      const v = Math.sqrt(g.mass * QCONS / Math.max(Math.sqrt(d*d + h*h), 1e-9));
+      const vx = -m[0][0]*v*sw + m[1][0]*v*cw + g.vel[0];
+      const vy = -m[0][1]*v*sw + m[1][1]*v*cw + g.vel[1];
+      const vz = -m[0][2]*v*sw + m[1][2]*v*cw + g.vel[2];
+
+      const o = j * 6;
+      st[o]   = px;        st[o+1] = py;        st[o+2] = pz;
+      st[o+3] = vx*DELTAT; st[o+4] = vy*DELTAT; st[o+5] = vz*DELTAT;
+    }
+    galaxies.push(g);
+  }
+}
+
+/* ---- draw_galaxy(): 逐帧 N 体模拟 + 旋转视角 + 投影 ----------------- */
+let lastT = 0;
+function frame(t) {
+  requestAnimationFrame(frame);
+  if (t - lastT < 20) return;   // #2: 原版 delay 20000µs ≈ 50fps, 超出部分跳过
+  lastT = t;
+  /* tracks 模式: 半透明黑覆盖旧点, 形成彗尾 (原 dbuf 擦除旧点的柔化版) */
+  ctx.globalCompositeOperation = "source-over";
+  ctx.fillStyle = "rgba(0,0,0,0.28)";
+  ctx.fillRect(0, 0, W, H);
+
+  /* 视角固定 (已按需求关闭旋转, 相当于原 -spin 选项) */
+  const cox = Math.cos(rot_y), six = Math.sin(rot_y);
+  const cor = Math.cos(rot_x), sir = Math.sin(rot_x);
+
+  for (let i = 0; i < ngalaxies; i++) {
+    const g = galaxies[i], st = g.stars, n = g.nstars;
+    ctx.fillStyle = g.color;
+
+    for (let j = 0; j < n; j++) {
+      const o = j * 6;
+      let px = st[o], py = st[o+1], pz = st[o+2];
+      let v0 = st[o+3], v1 = st[o+4], v2 = st[o+5];
+
+      /* 每颗恒星受所有星系引力 (软化反比平方) */
+      for (let k = 0; k < ngalaxies; k++) {
+        const gk = galaxies[k];
+        const d0 = gk.pos[0] - px, d1 = gk.pos[1] - py, d2 = gk.pos[2] - pz;
+        let d = d0*d0 + d1*d1 + d2*d2;
+        if (d > EPSILON) d = gk.mass / (d * Math.sqrt(d)) * DELTAT*DELTAT * QCONS;
+        else             d = gk.mass / (eps * Math.sqrt(eps));
+        v0 += d0*d; v1 += d1*d; v2 += d2*d;
+      }
+
+      px += v0; py += v1; pz += v2;
+      st[o] = px; st[o+1] = py; st[o+2] = pz;
+      st[o+3] = v0; st[o+4] = v1; st[o+5] = v2;
+
+      /* 原投影公式: 先绕 y 轴转 rot_y, 再绕 x 轴转 rot_x, 正交投影 */
+      const sx = ((cox*px) - (six*pz)) * scale + midx;
+      const sy = ((cor*py) - (sir*((six*px) + (cox*pz)))) * scale + midy;
+      ctx.fillRect(sx, sy, STAR / dpr, STAR / dpr);
+    }
+
+    /* 星系两两相互吸引 */
+    for (let k = i + 1; k < ngalaxies; k++) {
+      const gk = galaxies[k];
+      let d0 = gk.pos[0]-g.pos[0], d1 = gk.pos[1]-g.pos[1], d2 = gk.pos[2]-g.pos[2];
+      let d = d0*d0 + d1*d1 + d2*d2;
+      if (d > EPSILON) d = 1 / (d * Math.sqrt(d)) * DELTAT * QCONS;
+      else             d = 1 / (EPSILON * Math.sqrt(EPSILON)) * DELTAT * QCONS;
+      d0 *= d; d1 *= d; d2 *= d;
+      g.vel[0]  += d0 * gk.mass; g.vel[1]  += d1 * gk.mass; g.vel[2]  += d2 * gk.mass;
+      gk.vel[0] -= d0 * g.mass;  gk.vel[1] -= d1 * g.mass;  gk.vel[2] -= d2 * g.mass;
+    }
+    g.pos[0] += g.vel[0]*DELTAT;
+    g.pos[1] += g.vel[1]*DELTAT;
+    g.pos[2] += g.vel[2]*DELTAT;
+  }
+
+  step++;
+  if (step > HITITERATIONS * 4) startover();   // 原重启条件
+}
+
+startover();
+started = true;
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
